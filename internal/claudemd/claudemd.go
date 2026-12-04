@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -200,10 +201,8 @@ func stripInlineMarkdown(s string) string {
 }
 
 func contains(haystack []string, needle string) bool {
-	for _, s := range haystack {
-		if s == needle {
-			return true
-		}
+	if slices.Contains(haystack, needle) {
+		return true
 	}
 	return false
 }
