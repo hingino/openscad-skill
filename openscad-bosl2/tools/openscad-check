@@ -13,8 +13,9 @@
 #
 # Env:
 #   OPENSCAD    Path to OpenSCAD binary. If unset, the script searches PATH
-#               for `openscad` and then falls back to platform-specific
-#               install locations (macOS .app bundle).
+#               for `openscad`, then platform-specific install locations
+#               (macOS .app bundle, /snap/bin), then the Flatpak
+#               org.openscad.OpenSCAD.
 #
 # Exit:
 #   0  all files validated cleanly
@@ -44,9 +45,34 @@ find_openscad() {
 }
 
 OPENSCAD="$(find_openscad)"
+FLATPAK_ID=org.openscad.OpenSCAD
+
+# Flatpak fallback. The sandbox has a private /tmp and only sees $HOME, so
+# run_openscad grants it the input's and output's directories by absolute path.
+use_flatpak=0
+if [[ -z "$OPENSCAD" ]] && command -v flatpak >/dev/null 2>&1 \
+        && flatpak info "$FLATPAK_ID" >/dev/null 2>&1; then
+    use_flatpak=1
+fi
+
+# run_openscad OUT IN ARGS... — run OpenSCAD on IN, writing OUT.
+run_openscad() {
+    local out="$1" in="$2"; shift 2
+    if [[ $use_flatpak -eq 1 ]]; then
+        local abs_in abs_out
+        abs_in="$(realpath -- "$in")"
+        abs_out="$(realpath -m -- "$out")"
+        local fp=(flatpak run "--filesystem=$(dirname -- "$abs_in")"
+                  "--filesystem=$(dirname -- "$abs_out")")
+        [[ -n "${OPENSCADPATH:-}" ]] && fp+=("--env=OPENSCADPATH=$OPENSCADPATH")
+        "${fp[@]}" "$FLATPAK_ID" "$@" -o "$abs_out" "$abs_in"
+    else
+        "$OPENSCAD" "$@" -o "$out" "$in"
+    fi
+}
 
 usage() {
-    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-2}"
 }
 
@@ -66,9 +92,9 @@ if [[ ${#files[@]} -eq 0 ]]; then
     usage 2
 fi
 
-if [[ -z "$OPENSCAD" || ! -x "$OPENSCAD" ]]; then
+if [[ $use_flatpak -eq 0 && ( -z "$OPENSCAD" || ! -x "$OPENSCAD" ) ]]; then
     echo "openscad-check: OpenSCAD binary not found." >&2
-    echo "  Searched: \$OPENSCAD, PATH, /Applications/OpenSCAD.app, /usr/{,local/}bin, /snap/bin." >&2
+    echo "  Searched: \$OPENSCAD, PATH, /Applications/OpenSCAD.app, /usr/{,local/}bin, /snap/bin, flatpak $FLATPAK_ID." >&2
     echo "  Set OPENSCAD env var to override." >&2
     exit 2
 fi
@@ -76,8 +102,8 @@ fi
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
-flags=(-o "$tmpdir/out.ast")
-[[ $lenient -eq 0 ]] && flags=(--hardwarnings "${flags[@]}")
+flags=()
+[[ $lenient -eq 0 ]] && flags=(--hardwarnings)
 
 rc=0
 for f in "${files[@]}"; do
@@ -86,7 +112,7 @@ for f in "${files[@]}"; do
         rc=1
         continue
     fi
-    if msg=$("$OPENSCAD" "${flags[@]}" "$f" 2>&1); then
+    if msg=$(run_openscad "$tmpdir/out.ast" "$f" "${flags[@]}" 2>&1); then
         if [[ -n "$msg" ]]; then
             printf '%s: OK (with messages)\n' "$f"
             printf '%s\n' "$msg" | sed 's/^/  /'
